@@ -1,4 +1,4 @@
-"""Inspect the example without importing the live scraper."""
+"""List available calls without importing the client or making network requests."""
 
 import ast
 import inspect
@@ -7,56 +7,67 @@ from pathlib import Path
 
 
 class Example:
-    ROOT = Path(__file__).parent
     MODULE = "youtube"
+    FUNCTIONS = ('scrape_channel',
+ 'scrape_channel_videos',
+ 'scrape_comments',
+ 'scrape_search',
+ 'scrape_shorts',
+ 'scrape_transcript',
+ 'scrape_video')
 
-    @staticmethod
-    def bind(args: ast.arguments, call: ast.Call) -> None:
-        param = inspect.Parameter
-        params = []
-        positional = args.posonlyargs + args.args
-        for index, arg in enumerate(positional):
-            kind = param.POSITIONAL_ONLY if index < len(args.posonlyargs) else param.POSITIONAL_OR_KEYWORD
-            default = param.empty if index < len(positional) - len(args.defaults) else None
-            params.append(param(arg.arg, kind, default=default))
-        if args.vararg:
-            params.append(param(args.vararg.arg, param.VAR_POSITIONAL))
-        for arg, value in zip(args.kwonlyargs, args.kw_defaults):
-            params.append(param(arg.arg, param.KEYWORD_ONLY, default=param.empty if value is None else None))
-        if args.kwarg:
-            params.append(param(args.kwarg.arg, param.VAR_KEYWORD))
-        if any(isinstance(arg, ast.Starred) for arg in call.args):
-            raise TypeError("Inspect positional expansion before updating the example")
-        if not args.kwarg and any(kw.arg is None for kw in call.keywords):
-            raise TypeError("Inspect keyword expansion before updating the example")
-        inspect.Signature(params).bind(*call.args, **{kw.arg: kw.value for kw in call.keywords if kw.arg})
+    @classmethod
+    def definitions(cls) -> dict:
+        module = ast.parse(Path(__file__).with_name(cls.MODULE + ".py").read_text(encoding="utf-8"))
+        return {
+            node.name: node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
 
     @staticmethod
     def signature(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
         args = function.args
+        if args.posonlyargs or args.vararg:
+            raise ValueError("This launcher requires named arguments")
+        split = len(args.args) - len(args.defaults)
+        required = [arg.arg for arg in args.args[:split]]
+        optional = [arg.arg for arg in args.args[split:]]
+        for arg, value in zip(args.kwonlyargs, args.kw_defaults):
+            (required if value is None else optional).append(arg.arg)
         return {
             "async": isinstance(function, ast.AsyncFunctionDef),
-            "parameters": [arg.arg for arg in args.posonlyargs + args.args + args.kwonlyargs],
+            "required": required,
+            "optional": optional,
+            "extra_keywords": bool(args.kwarg),
         }
 
     @classmethod
     def describe(cls) -> dict:
-        module = ast.parse((cls.ROOT / (cls.MODULE + ".py")).read_text(encoding="utf-8"))
-        runner = ast.parse((cls.ROOT / "run.py").read_text(encoding="utf-8"))
-        functions = {
-            node.name: node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        calls = {}
-        for node in ast.walk(runner):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        definitions = cls.definitions()
+        return {name: cls.signature(definitions[name]) for name in cls.FUNCTIONS}
+
+    @classmethod
+    def validate(cls, name: str, inputs: dict) -> None:
+        if not isinstance(inputs, dict):
+            raise TypeError("Pass named arguments as a JSON object")
+        fields = cls.describe()[name]
+        parameters = cls.definitions()[name].args
+        for arg in parameters.args + parameters.kwonlyargs:
+            if arg.arg not in inputs:
                 continue
-            if not isinstance(node.func.value, ast.Name) or node.func.value.id != cls.MODULE:
-                continue
-            function = functions[node.func.attr]
-            cls.bind(function.args, node)
-            calls[function.name] = cls.signature(function)
-        return calls
+            hint = ast.unparse(arg.annotation) if arg.annotation else ""
+            for kind in (int, bool):
+                if hint in (kind.__name__, f"Optional[{kind.__name__}]") and type(inputs[arg.arg]) is not kind:
+                    raise TypeError(f"{arg.arg} requires a JSON {kind.__name__}")
+            if (arg.arg in ("max_pages", "max_scrape_pages") and type(inputs[arg.arg]) is not int
+                    or arg.arg == "scrape_all_pages" and type(inputs[arg.arg]) is not bool):
+                raise TypeError(f"Check the JSON type for {arg.arg}")
+        param = inspect.Parameter
+        params = [param(key, param.KEYWORD_ONLY) for key in fields["required"]]
+        params.extend(param(key, param.KEYWORD_ONLY, default=None) for key in fields["optional"])
+        if fields["extra_keywords"]:
+            params.append(param("kwargs", param.VAR_KEYWORD))
+        inspect.Signature(params).bind(**inputs)
 
 
 if __name__ == "__main__":
-    print(json.dumps(Example.describe(), indent=2, sort_keys=True))
+    print(json.dumps(Example.describe(), indent=2))

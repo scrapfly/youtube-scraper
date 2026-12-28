@@ -3,7 +3,7 @@ name = "scrapfly-youtube"
 version = "0.1.0"
 description = "demo web scraper for YouTube.com using Scrapfly"
 authors = ["Mazen Ramadan <mazen@scrapfly.io>"]
-license = "NPOS-3.0"
+license = "NPOSL-3.0"
 readme = "README.md"
 
 [tool.poetry.dependencies]

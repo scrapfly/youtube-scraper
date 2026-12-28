@@ -1,83 +1,61 @@
-"""
-This example run script shows how to run the YouTube.com scraper defined in ./youtube.py
-It scrapes product data and saves it to ./results/
+"""Run one scraper function with named arguments supplied as JSON."""
 
-To run this script set the env variable $SCRAPFLY_KEY with your scrapfly API key:
-$ export $SCRAPFLY_KEY="your key from https://scrapfly.io/dashboard"
-"""
+import argparse
 import asyncio
 import json
-from pathlib import Path
-import youtube
+import os
+import sys
+from contextlib import redirect_stdout
+from datetime import date
+from decimal import Decimal
+from uuid import uuid4
 
-output = Path(__file__).parent / "results"
-output.mkdir(exist_ok=True)
+from preview import Example
 
 
-async def run():
-    # enable scrapfly cache
-    youtube.BASE_CONFIG["cache"] = False
-    youtube.BASE_CONFIG["debug"] = True
+class Scraper:
+    @staticmethod
+    def encode(value):
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, Decimal):
+            return str(value)
+        raise TypeError(f"Unsupported output type: {type(value).__name__}")
 
-    print("running YouTube scrape and saving results to ./results directory")
+    @staticmethod
+    async def run(name: str, inputs: dict):
+        import youtube as scraper
 
-    video_data = await youtube.scrape_video(
-        ids = [
-            "1Y-XvvWlyzk",
-            "muo6I9XY8K4",
-            "y7FbFJ4jOW8"
-        ]
-    )
-    with open(output.joinpath("videos.json"), "w", encoding="utf-8") as file:
-        json.dump(video_data, file, indent=2, ensure_ascii=False)
-
-    comment_data = await youtube.scrape_comments(
-        video_id="FgakZw6K1QQ",
-        max_scrape_pages=3
-    )
-    with open(output.joinpath("comments.json"), "w", encoding="utf-8") as file:
-        json.dump(comment_data, file, indent=2, ensure_ascii=False)
-
-    channel_data = await youtube.scrape_channel(
-        channel_ids=[
-            "scrapfly"
-        ]
-    )
-    with open(output.joinpath("channels.json"), "w", encoding="utf-8") as file:
-        json.dump(channel_data, file, indent=2, ensure_ascii=False)
-
-    channel_videos = await youtube.scrape_channel_videos(
-        channel_id="statquest", sort_by="Latest", max_scrape_pages=2
-    )
-    with open(output.joinpath("channel_videos.json"), "w", encoding="utf-8") as file:
-        json.dump(channel_videos, file, indent=2, ensure_ascii=False)
-
-    search_data = await youtube.scrape_search(
-        search_query="python",
-        # params are the additional search query filter
-        # to get the search query param string, apply filters on the web app and copy the sp value
-        search_params="EgQIAxAB", # filter by video results only
-        max_scrape_pages=2
-    )
-    with open(output.joinpath("search.json"), "w", encoding="utf-8") as file:
-        json.dump(search_data, file, indent=2, ensure_ascii=False)
-
-    shorts_data = await youtube.scrape_shorts(
-        ids=[
-            "rZ2qqtNPSBk"
-        ]
-    )
-    with open(output.joinpath("shorts.json"), "w", encoding="utf-8") as file:
-        json.dump(shorts_data, file, indent=2, ensure_ascii=False)
-
-    transcript_data = await youtube.scrape_transcript(
-        video_ids=[
-            "x7X9w_GIm1s"
-        ]
-    )
-    with open(output.joinpath("transcripts.json"), "w", encoding="utf-8") as file:
-        json.dump(transcript_data, file, indent=2, ensure_ascii=False)
+        scraper.BASE_CONFIG.update(tags=["youtube-scraper"], correlation_id=f"example-{uuid4().hex}")
+        if name == "scrape_channel":
+            return await scraper.scrape_channel(**inputs)
+        if name == "scrape_channel_videos":
+            return await scraper.scrape_channel_videos(**inputs)
+        if name == "scrape_comments":
+            return await scraper.scrape_comments(**inputs)
+        if name == "scrape_search":
+            return await scraper.scrape_search(**inputs)
+        if name == "scrape_shorts":
+            return await scraper.scrape_shorts(**inputs)
+        if name == "scrape_transcript":
+            return await scraper.scrape_transcript(**inputs)
+        if name == "scrape_video":
+            return await scraper.scrape_video(**inputs)
+        raise ValueError(f"Unknown function: {name}")
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("function", choices=Example.describe())
+    parser.add_argument("inputs", help="JSON object with the function's named arguments")
+    args = parser.parse_args()
+    try:
+        values = json.loads(args.inputs)
+        Example.validate(args.function, values)
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    if not os.getenv("SCRAPFLY_KEY"):
+        parser.error("Set SCRAPFLY_KEY in your environment")
+    with redirect_stdout(sys.stderr):
+        result = asyncio.run(Scraper.run(args.function, values))
+    print(json.dumps(result, default=Scraper.encode, indent=2, ensure_ascii=False))
