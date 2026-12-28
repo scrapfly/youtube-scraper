@@ -1,6 +1,10 @@
 import ast
 import asyncio
 import unittest
+import json
+import runpy
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -51,6 +55,23 @@ class TestExample(unittest.IsolatedAsyncioTestCase):
         except RuntimeError:
             return []
         raise AssertionError("Synchronous code needs a separate thread")
+
+    def test_json_output(self):
+        def report(**inputs):
+            print("diagnostic")
+            return [{"count": 1}]
+
+        name = Example.FUNCTIONS[0]
+        fields = Example.describe()[name]
+        method = AsyncMock(side_effect=report) if fields["async"] else report
+        module = SimpleNamespace(BASE_CONFIG={}, **{name: method})
+        output, errors = StringIO(), StringIO()
+        with patch.dict("sys.modules", {Example.MODULE: module}), patch.dict("os.environ", SCRAPFLY_KEY="sample"):
+            with patch("sys.argv", ["run.py", name, "{}"]), patch.object(Example, "validate"):
+                with redirect_stdout(output), redirect_stderr(errors):
+                    runpy.run_path("run.py", run_name="__main__")
+        self.assertEqual(json.loads(output.getvalue()), [{"count": 1}])
+        self.assertIn("diagnostic", errors.getvalue())
 
     async def test_dispatch(self):
         for name, fields in Example.describe().items():
